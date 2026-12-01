@@ -12,5 +12,4 @@ MELODY="C4 E4 G4 A4 C5 B4 G4 E4" MELODY_NO=142 python3 main.py
 - `MELODY` – eight notes, e.g. `C4 E4 G4 A4 C5 B4 G4 E4`.
 - `MELODY_NO` – the entrant's Prelude Pass number, e.g. `142`.
 
-The renderer uses only the Python standard library and the shipped 5x7 bitmap
-glyphs in `font_data.py`, so the output is byte-for-byte deterministic.
+Only the Python standard library is used; no third-party dependencies.

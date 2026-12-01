@@ -1,0 +1,9 @@
+{
+  "name": "Melody in Frame: Show Your SYMPHONY Prelude Notes",
+  "entry": "main.py",
+  "output": "/output/entry.png",
+  "env": {
+    "MELODY": "C4 E4 G4 A4 C5 B4 G4 E4",
+    "MELODY_NO": "142"
+  }
+}

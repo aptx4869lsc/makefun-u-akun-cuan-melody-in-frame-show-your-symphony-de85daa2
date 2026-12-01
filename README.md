@@ -15,13 +15,11 @@ environment and writes a 1024x1024 PNG to `/output/entry.png`.
 
 ## Layout
 
-- A thin double border frames the capture; the melody is the clear focus.
-- Five hairline staff strings carry the eight note heads, each centred on its
-  pitch line with a uniform stem and flag.
-- The Melody No caption is typeset with the 5x7 bitmap glyphs in
-  `font_data.py`, so the Pass number stays crisp at any scale.
-- Footer annotation is small and secondary to the notes and the Pass number.
+- Five hairline staff rules span the frame.
+- Eight note heads sit centred on their pitch line, with uniform stems and
+  ledger lines where a note leaves the staff.
+- The `Melody No.` caption is typeset with the shipped 5x7 bitmap glyphs so
+  the Pass number stays crisp.
+- A thin ink frame keeps the composition balanced.
 
-## Dependencies
-
-Python 3 standard library only; see `requirements.txt`.
+Only the Python standard library is used.

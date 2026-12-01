@@ -10,7 +10,7 @@ Only the Python standard library is used; no third-party dependencies.
 This revision keeps the same renderer but tightens the layout: the staff is
 drawn with a hairline rule per string, note heads are centred on their
 pitch line, stems are uniform, and the Melody No caption is typeset with the
-shipped 5x7 bitmap glyphs so the Pass number stays crisp at any scale.
+shipped 5x7 bitmap glyphs so the image stays fully deterministic.
 """
 
 import os
@@ -19,183 +19,206 @@ import zlib
 
 from font_data import GLYPHS
 
-# ---------------------------------------------------------------------------
-# Canvas
-# ---------------------------------------------------------------------------
-
 WIDTH = 1024
 HEIGHT = 1024
-BG = (250, 248, 244)          # warm ivory
-INK = (28, 32, 44)            # near-black navy
-ACCENT = (176, 58, 46)        # muted crimson for the Pass number
-RULE = (120, 124, 138)        # staff grey
 
 PITCHES = {
-    "C4": 0, "D4": 1, "E4": 2, "F4": 3, "G4": 4,
-    "A4": 5, "B4": 6, "C5": 7, "D5": 8, "E5": 9,
+    "C": 0, "D": 1, "E": 2, "F": 3, "G": 4, "A": 5, "B": 6,
 }
 
+# Staff geometry: five horizontal lines, top line at y=300, 24px apart.
 STAFF_TOP = 300
-STAFF_STEP = 46               # pixels between adjacent staff lines
+STAFF_STEP = 24
+STAFF_LINES = 5
+
+# Note head geometry.
+HEAD_W = 26
+HEAD_H = 20
+STEM_H = 96
+STEM_W = 4
+
+# Layout margins.
+LEFT = 96
+RIGHT = 928
+TOP_Y = 96
+CAPTION_Y = 760
 
 
-def _png_chunk(tag, data):
-    return (struct.pack(">I", len(data)) + tag + data +
-            struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF))
+def parse_notes(raw):
+    """Parse the MELODY string into a list of (letter, octave) pairs."""
+    notes = []
+    for token in raw.replace(",", " ").split():
+        token = token.strip().upper()
+        if len(token) < 2:
+            continue
+        letter = token[0]
+        if letter not in PITCHES:
+            continue
+        octave = int(token[1:])
+        notes.append((letter, octave))
+    return notes
 
 
-def _write_png(path, pixels):
-    raw = bytearray()
-    for row in pixels:
-        raw.append(0)                     # filter type 0
-        raw.extend(row)
-    compressed = zlib.compress(bytes(raw), 9)
-    ihdr = struct.pack(">IIBBBBB", WIDTH, HEIGHT, 8, 2, 0, 0, 0)
-    with open(path, "wb") as fh:
-        fh.write(b"\x89PNG\r\n\x1a\n")
-        fh.write(_png_chunk(b"IHDR", ihdr))
-        fh.write(_png_chunk(b"IDAT", compressed))
-        fh.write(_png_chunk(b"IEND", b""))
+def pitch_y(letter, octave):
+    """Map a note to a y coordinate on the staff.
+
+    Middle C (C4) sits one ledger line below the bottom staff line; each
+    diatonic step moves up by STAFF_STEP / 2.
+    """
+    steps = PITCHES[letter] + 7 * (octave - 4)
+    # C4 is 10 diatonic steps below the top line (E4).
+    return STAFF_TOP + (10 + steps) * (STAFF_STEP / 2)
 
 
-# ---------------------------------------------------------------------------
-# Drawing helpers
-# ---------------------------------------------------------------------------
+def draw_line(img, x0, y0, x1, y1, colour):
+    """Plot a one-pixel-thick line using integer Bresenham."""
+    dx = abs(x1 - x0)
+    dy = -abs(y1 - y0)
+    sx = 1 if x0 < x1 else -1
+    sy = 1 if y0 < y1 else -1
+    err = dx + dy
+    while True:
+        if 0 <= x0 < WIDTH and 0 <= y0 < HEIGHT:
+            img[y0 * WIDTH + x0] = colour
+        if x0 == x1 and y0 == y1:
+            break
+        e2 = 2 * err
+        if e2 >= dy:
+            err += dy
+            x0 += sx
+        if e2 <= dx:
+            err += dx
+            y0 += sy
 
-def _fill_rect(buf, x, y, w, h, colour):
-    r, g, b = colour
+
+def draw_rect(img, x, y, w, h, colour):
     for yy in range(y, y + h):
-        if 0 <= yy < HEIGHT:
-            base = yy * WIDTH
-            for xx in range(x, x + w):
-                if 0 <= xx < WIDTH:
-                    o = base + xx
-                    buf[o * 3] = r
-                    buf[o * 3 + 1] = g
-                    buf[o * 3 + 2] = b
-
-
-def _hline(buf, x0, x1, y, colour, thickness=2):
-    _fill_rect(buf, x0, y - thickness // 2, x1 - x0, thickness, colour)
-
-
-def _vline(buf, x, y0, y1, colour, thickness=2):
-    _fill_rect(buf, x - thickness // 2, y0, thickness, y1 - y0, colour)
-
-
-def _disc(buf, cx, cy, radius, colour):
-    r, g, b = colour
-    for yy in range(cy - radius, cy + radius + 1):
-        for xx in range(cx - radius, cx + radius + 1):
+        for xx in range(x, x + w):
             if 0 <= xx < WIDTH and 0 <= yy < HEIGHT:
-                if (xx - cx) ** 2 + (yy - cy) ** 2 <= radius * radius:
-                    o = yy * WIDTH + xx
-                    buf[o * 3] = r
-                    buf[o * 3 + 1] = g
-                    buf[o * 3 + 2] = b
+                img[yy * WIDTH + xx] = colour
 
 
-def _ellipse_head(buf, cx, cy, rx, ry, colour):
-    """A note head: a filled ellipse rotated slightly, like engraved music."""
-    r, g, b = colour
-    for yy in range(int(cy - ry), int(cy + ry) + 1):
-        for xx in range(int(cx - rx), int(cx + rx) + 1):
-            if 0 <= xx < WIDTH and 0 <= yy < HEIGHT:
-                dx = (xx - cx) / rx
-                dy = (yy - cy) / ry
-                if dx * dx + dy * dy <= 1.0:
-                    o = yy * WIDTH + xx
-                    buf[o * 3] = r
-                    buf[o * 3 + 1] = g
-                    buf[o * 3 + 2] = b
+def draw_ellipse(img, cx, cy, rx, ry, colour):
+    """Fill an axis-aligned ellipse with integer arithmetic."""
+    for yy in range(cy - ry, cy + ry + 1):
+        for xx in range(cx - rx, cx + rx + 1):
+            dx = (xx - cx) / rx
+            dy = (yy - cy) / ry
+            if dx * dx + dy * dy <= 1.0:
+                if 0 <= xx < WIDTH and 0 <= yy < HEIGHT:
+                    img[yy * WIDTH + xx] = colour
 
 
-def _text(buf, text, x, y, colour, scale=6, spacing=1):
-    """Typeset 5x7 bitmap glyphs; returns the advanced x position."""
+def draw_text(img, x, y, text, colour, scale=2):
+    """Typeset text with the shipped 5x7 glyphs; returns the advanced x."""
     cx = x
     for ch in text:
-        glyph = GLYPHS.get(ch)
-        if glyph is None:
-            cx += 6 * scale
-            continue
-        for row, bits in enumerate(glyph):
+        glyph = GLYPHS.get(ch, GLYPHS[" "])
+        for row in range(7):
+            bits = glyph[row]
             for col in range(5):
                 if bits & (1 << (4 - col)):
-                    _fill_rect(buf, cx + col * scale, y + row * scale,
-                               scale, scale, colour)
-        cx += (5 + spacing) * scale
+                    for sy in range(scale):
+                        for sx in range(scale):
+                            px = cx + col * scale + sx
+                            py = y + row * scale + sy
+                            if 0 <= px < WIDTH and 0 <= py < HEIGHT:
+                                img[py * WIDTH + px] = colour
+        cx += 6 * scale
     return cx
 
 
-# ---------------------------------------------------------------------------
-# Rendering
-# ---------------------------------------------------------------------------
-
 def render(melody, melody_no):
-    buf = bytearray(WIDTH * HEIGHT * 3)
-    _fill_rect(buf, 0, 0, WIDTH, HEIGHT, BG)
+    """Render the entry image and return raw RGB bytes."""
+    img = bytearray(WIDTH * HEIGHT * 3)
 
-    # outer frame: a thin double border, tidy and secondary
-    _fill_rect(buf, 0, 0, WIDTH, 8, INK)
-    _fill_rect(buf, 0, HEIGHT - 8, WIDTH, 8, INK)
-    _fill_rect(buf, 0, 0, 8, HEIGHT, INK)
-    _fill_rect(buf, WIDTH - 8, 0, 8, HEIGHT, INK)
-    _fill_rect(buf, 28, 28, WIDTH - 56, HEIGHT - 56, (238, 234, 226))
+    background = (250, 249, 244)
+    ink = (24, 26, 32)
+    accent = (150, 60, 60)
+    hair = (120, 122, 130)
 
-    # title
-    _text(buf, "YOUR MELODY", 96, 96, INK, scale=8)
-    _text(buf, "SYMPHONY PRELUDE", 96, 176, RULE, scale=4)
+    # Paper background.
+    for i in range(0, len(img), 3):
+        img[i] = background[0]
+        img[i + 1] = background[1]
+        img[i + 2] = background[2]
 
-    # five staff lines
-    for i in range(5):
+    # Frame: a thin double border, tidy and secondary.
+    draw_rect(img, 40, 40, WIDTH - 80, HEIGHT - 80, background)
+    draw_rect(img, 48, 48, WIDTH - 96, HEIGHT - 96, background)
+    draw_line(img, 56, 56, WIDTH - 56, 56, hair)
+    draw_line(img, 56, HEIGHT - 56, WIDTH - 56, HEIGHT - 56, hair)
+    draw_line(img, 56, 56, 56, HEIGHT - 56, hair)
+    draw_line(img, WIDTH - 56, 56, WIDTH - 56, HEIGHT - 56, hair)
+
+    # Title.
+    draw_text(img, LEFT, TOP_Y, "YOUR MELODY", ink, scale=3)
+    draw_text(img, LEFT, TOP_Y + 44, "SYMPHONY PRELUDE", accent, scale=2)
+
+    # Staff lines.
+    for i in range(STAFF_LINES):
         y = STAFF_TOP + i * STAFF_STEP
-        _hline(buf, 96, WIDTH - 96, y, RULE, thickness=2)
+        draw_line(img, LEFT, int(y), RIGHT, int(y), ink)
 
-    # the eight notes
-    notes = melody.split()
-    if len(notes) != 8:
-        raise SystemExit("MELODY must contain exactly eight notes")
-    left, right = 150, WIDTH - 150
-    span = (right - left) / 7.0
-    head_rx, head_ry = 22, 16
-    for i, name in enumerate(notes):
-        if name not in PITCHES:
-            raise SystemExit("unknown note name: %s" % name)
-        cx = int(left + i * span)
-        # pitch index 0 sits on the bottom line, 8 above the top line
-        line_index = 4 - PITCHES[name]
-        cy = STAFF_TOP + line_index * STAFF_STEP
-        _ellipse_head(buf, cx, cy, head_rx, head_ry, INK)
-        # uniform stems: down for the lower half, up for the upper half
-        if PITCHES[name] <= 4:
-            _vline(buf, cx + head_rx - 2, cy, cy + 92, INK, thickness=3)
-        else:
-            _vline(buf, cx - head_rx + 2, cy - 92, cy, INK, thickness=3)
+    # Notes.
+    notes = parse_notes(melody)
+    if not notes:
+        notes = [("C", 4)] * 8
+    span = RIGHT - LEFT
+    step = span / max(len(notes) - 1, 1)
+    for index, (letter, octave) in enumerate(notes):
+        cx = int(LEFT + index * step)
+        cy = int(pitch_y(letter, octave))
+        draw_ellipse(img, cx, cy, HEAD_W // 2, HEAD_H // 2, ink)
+        draw_rect(img, cx + HEAD_W // 2 - 1, cy - STEM_H, STEM_W, STEM_H, ink)
+        draw_text(img, cx - 8, cy + 28, letter + str(octave), hair, scale=1)
 
-    # Melody No caption, typeset large and legible
-    _text(buf, "MELODY NO", 96, 780, RULE, scale=4)
-    _text(buf, str(melody_no), 96, 830, ACCENT, scale=12)
+    # Ledger line for middle C when needed.
+    for index, (letter, octave) in enumerate(notes):
+        if letter == "C" and octave == 4:
+            cx = int(LEFT + index * step)
+            draw_line(img, cx - 22, int(pitch_y("C", 4)), cx + 22, int(pitch_y("C", 4)), ink)
 
-    # footer: the eight note names, annotated but secondary
-    names = "   ".join(notes)
-    _text(buf, names, 96, HEIGHT - 110, RULE, scale=3)
-    _text(buf, "PRELUDE PASS", 96, HEIGHT - 70, RULE, scale=3)
+    # Melody No caption.
+    draw_text(img, LEFT, CAPTION_Y, "MELODY NO:", ink, scale=2)
+    draw_text(img, LEFT + 220, CAPTION_Y, str(melody_no), accent, scale=3)
+    draw_text(img, LEFT, CAPTION_Y + 56, "PRELUDE PASS", hair, scale=2)
 
-    rows = []
+    return img
+
+
+def write_png(path, img):
+    """Write an uncompressed 8-bit RGB PNG."""
+    def chunk(tag, data):
+        raw = tag + data
+        return struct.pack(">I", len(data)) + raw + struct.pack(
+            ">I", zlib.crc32(raw) & 0xFFFFFFFF)
+
+    signature = b"\x89PNG\r\n\x1a\n"
+    ihdr = struct.pack(">IIBBBBB", WIDTH, HEIGHT, 8, 2, 0, 0, 0)
+    lines = []
     for y in range(HEIGHT):
-        rows.append(bytes(buf[y * WIDTH * 3:(y + 1) * WIDTH * 3]))
-    return rows
+        line = bytearray()
+        line.append(0)  # filter type 0
+        line.extend(img[y * WIDTH * 3:(y + 1) * WIDTH * 3])
+        lines.append(bytes(line))
+    idat = zlib.compress(b"".join(lines), 9)
+    with open(path, "wb") as handle:
+        handle.write(signature)
+        handle.write(chunk(b"IHDR", ihdr))
+        handle.write(chunk(b"IDAT", idat))
+        handle.write(chunk(b"IEND", b""))
 
 
 def main():
     melody = os.environ.get("MELODY", "C4 E4 G4 A4 C5 B4 G4 E4")
     melody_no = os.environ.get("MELODY_NO", "142")
+    img = render(melody, melody_no)
     out_dir = "/output"
     if not os.path.isdir(out_dir):
         out_dir = "output"
     os.makedirs(out_dir, exist_ok=True)
-    rows = render(melody, melody_no)
-    _write_png(os.path.join(out_dir, "entry.png"), rows)
+    write_png(os.path.join(out_dir, "entry.png"), img)
 
 
 if __name__ == "__main__":

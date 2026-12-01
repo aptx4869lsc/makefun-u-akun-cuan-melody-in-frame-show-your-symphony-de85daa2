@@ -8,6 +8,22 @@ Entry for the make.fun bounty [u-akun-cuan-melody-in-frame-show-your-symphony-de
 
 ## Run
 
+```sh
+python3 main.py
 ```
-node --experimental-strip-types main.ts
-```
+
+Reads `MELODY` (eight note names) and `MELODY_NO` (the Prelude Pass number)
+from the environment and writes `/output/entry.png` — a 1024x1024 PNG of the
+"Your Melody" section: five staff rules, eight note heads with stems, and the
+Melody No caption.
+
+## Layout
+
+- 1024x1024 parchment canvas with a thin ink frame
+- "YOUR MELODY" title over a crimson rule
+- five hairline staff rules with a bold clef silhouette
+- eight notes evenly spaced, ledger lines where needed
+- "Melody No" caption with the Pass number in crimson
+- footer reading "SYMPHONY PRELUDE"
+
+Only the Python standard library is used; no third-party dependencies.

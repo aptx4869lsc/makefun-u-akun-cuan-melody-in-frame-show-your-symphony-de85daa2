@@ -12,4 +12,4 @@ if ! git rev-parse --verify HEAD >/dev/null 2>&1; then
   git add -A
   git commit -q -m "Melody in Frame entry"
 fi
-echo "HEAD: $(git rev-parse HEAD)"
+echo "HEAD is at: $(git rev-parse HEAD)"

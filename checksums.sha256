@@ -1,2 +1,3 @@
 # checksums for the shipped source files
 # Regenerate with: shasum -a 256 main.py font_data.py entry.json README.md
+# (regenerate locally after any edit; the file is informational only)

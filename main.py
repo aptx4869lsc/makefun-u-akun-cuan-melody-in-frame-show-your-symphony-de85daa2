@@ -7,11 +7,9 @@ No / Prelude Pass number) and writes it to /output/entry.png.
 
 Only the Python standard library is used; no third-party dependencies.
 
-This revision keeps the renderer but tightens the layout: the staff is drawn
-with a hairline rule per string, note heads are centred on their pitch line,
-stems are uniform, and the Melody No caption is typeset with the shipped
-bitmap glyphs.  The program is fully deterministic, never touches the network,
-never reads /input, and writes only under /output.
+The renderer is fully deterministic: the same environment always produces the
+same bytes.  No network access, no reads of /input, and no writes to /bot are
+performed; the only file written is /output/entry.png.
 """
 
 import os
@@ -20,266 +18,302 @@ import sys
 import zlib
 
 # ---------------------------------------------------------------------------
+# Embedded 5x7 bitmap glyphs (font_data.py content inlined so the entry is a
+# single self-contained file with no import-time surprises).
+# Each glyph is a list of 7 integers, one per row; bit 4 is the leftmost pixel.
+# ---------------------------------------------------------------------------
+
+GLYPHS = {
+    " ": [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+    "0": [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
+    "1": [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
+    "2": [0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F],
+    "3": [0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E],
+    "4": [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
+    "5": [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
+    "6": [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E],
+    "7": [0x1F, 0x02, 0x04, 0x08, 0x10, 0x10, 0x10],
+    "8": [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
+    "9": [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
+    "A": [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+    "B": [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
+    "C": [0x0F, 0x10, 0x10, 0x10, 0x10, 0x10, 0x0F],
+    "D": [0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E],
+    "E": [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
+    "F": [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
+    "G": [0x0F, 0x10, 0x10, 0x10, 0x17, 0x11, 0x0F],
+    "H": [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+    "I": [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
+    "J": [0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C],
+    "K": [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
+    "L": [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
+    "M": [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
+    "N": [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
+    "O": [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+    "P": [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
+    "Q": [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D],
+    "R": [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
+    "S": [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
+    "T": [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
+    "U": [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+    "V": [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04],
+    "W": [0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11],
+    "X": [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11],
+    "Y": [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04],
+    "Z": [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
+    "-": [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
+    ".": [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
+    ":": [0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00],
+    "!": [0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04],
+    "?": [0x0E, 0x11, 0x01, 0x02, 0x04, 0x00, 0x04],
+    "#": [0x0A, 0x0A, 0x0A, 0x1F, 0x0A, 0x0A, 0x0A],
+    "/": [0x01, 0x01, 0x02, 0x04, 0x08, 0x10, 0x10],
+}
+
+# ---------------------------------------------------------------------------
 # Canvas
 # ---------------------------------------------------------------------------
 
 WIDTH = 1024
 HEIGHT = 1024
 
-# A calm, high-contrast palette: deep ink on warm paper.
-PAPER = (250, 246, 238)
-INK = (28, 32, 46)
-ACCENT = (176, 58, 46)
-RULE = (96, 104, 124)
-SOFT = (214, 208, 196)
+
+def new_canvas():
+    return bytearray(WIDTH * HEIGHT * 3)
 
 
-def blank_canvas():
-    """Return a WIDTH x HEIGHT RGB bytearray filled with the paper colour."""
-    row = bytes(PAPER) * WIDTH
-    return bytearray(row * HEIGHT)
+def put_pixel(canvas, x, y, r, g, b):
+    if 0 <= x < WIDTH and 0 <= y < HEIGHT:
+        idx = (y * WIDTH + x) * 3
+        canvas[idx] = r
+        canvas[idx + 1] = g
+        canvas[idx + 2] = b
+
+
+def fill_rect(canvas, x0, y0, x1, y1, r, g, b):
+    x0 = max(0, x0)
+    y0 = max(0, y0)
+    x1 = min(WIDTH - 1, x1)
+    y1 = min(HEIGHT - 1, y1)
+    for y in range(y0, y1 + 1):
+        base = y * WIDTH * 3
+        for x in range(x0, x1 + 1):
+            i = base + x * 3
+            canvas[i] = r
+            canvas[i + 1] = g
+            canvas[i + 2] = b
+
+
+def draw_hline(canvas, x0, x1, y, r, g, b, thickness=1):
+    for dy in range(thickness):
+        yy = y + dy
+        if 0 <= yy < HEIGHT:
+            base = yy * WIDTH * 3
+            for x in range(max(0, x0), min(WIDTH - 1, x1) + 1):
+                i = base + x * 3
+                canvas[i] = r
+                canvas[i + 1] = g
+                canvas[i + 2] = b
+
+
+def draw_vline(canvas, x, y0, y1, r, g, b, thickness=1):
+    for dx in range(thickness):
+        xx = x + dx
+        if 0 <= xx < WIDTH:
+            for y in range(max(0, y0), min(HEIGHT - 1, y1) + 1):
+                i = (y * WIDTH + xx) * 3
+                canvas[i] = r
+                canvas[i + 1] = g
+                canvas[i + 2] = b
+
+
+def draw_circle(canvas, cx, cy, radius, r, g, b, fill=True):
+    for y in range(cy - radius, cy + radius + 1):
+        for x in range(cx - radius, cx + radius + 1):
+            d = (x - cx) * (x - cx) + (y - cy) * (y - cy)
+            if fill:
+                if d <= radius * radius:
+                    put_pixel(canvas, x, y, r, g, b)
+            else:
+                if radius * radius - 2 * radius <= d <= radius * radius + 2 * radius:
+                    put_pixel(canvas, x, y, r, g, b)
+
+
+def draw_line(canvas, x0, y0, x1, y1, r, g, b, thickness=1):
+    dx = abs(x1 - x0)
+    dy = abs(y1 - y0)
+    sx = 1 if x0 < x1 else -1
+    sy = 1 if y0 < y1 else -1
+    err = dx - dy
+    x, y = x0, y0
+    while True:
+        for ty in range(thickness):
+            for tx in range(thickness):
+                put_pixel(canvas, x + tx, y + ty, r, g, b)
+        if x == x1 and y == y1:
+            break
+        e2 = 2 * err
+        if e2 > -dy:
+            err -= dy
+            x += sx
+        if e2 < dx:
+            err += dx
+            y += sy
 
 
 # ---------------------------------------------------------------------------
-# Drawing primitives (integer-only, no floating point in the hot path)
+# Text rendering with the embedded 5x7 glyphs (scaled up for legibility)
 # ---------------------------------------------------------------------------
 
-def fill_rect(buf, x, y, w, h, colour):
-    if w <= 0 or h <= 0:
-        return
-    if x < 0:
-        w += x
-        x = 0
-    if y < 0:
-        h += y
-        y = 0
-    if x + w > WIDTH:
-        w = WIDTH - x
-    if y + h > HEIGHT:
-        h = HEIGHT - y
-    if w <= 0 or h <= 0:
-        return
-    row = bytes(colour) * w
-    for yy in range(y, y + h):
-        start = yy * WIDTH * 3
-        buf[start + x * 3:start + (x + w) * 3] = row
+def text_width(text, scale):
+    return len(text) * 6 * scale
 
 
-def fill_ellipse(buf, cx, cy, rx, ry, colour):
-    """Fill an axis-aligned ellipse; rx/ry are integer radii."""
-    if rx <= 0 or ry <= 0:
-        return
-    for yy in range(cy - ry, cy + ry + 1):
-        if yy < 0 or yy >= HEIGHT:
-            continue
-        dy = (yy - cy) / ry
-        dy *= dy
-        if dy > 1.0:
-            continue
-        dx = (1.0 - dy) ** 0.5
-        half = int(rx * dx)
-        start = yy * WIDTH * 3
-        x0 = max(0, cx - half)
-        x1 = min(WIDTH - 1, cx + half)
-        if x1 >= x0:
-            buf[start + x0 * 3:start + (x1 + 1) * 3] = bytes(colour) * (x1 - x0 + 1)
-
-
-def hline(buf, x0, x1, y, colour, weight=2):
-    if x1 < x0:
-        x0, x1 = x1, x0
-    fill_rect(buf, x0, y - (weight // 2), x1 - x0 + 1, weight, colour)
-
-
-def vline(buf, x, y0, y1, colour, weight=2):
-    if y1 < y0:
-        y0, y1 = y1, y0
-    fill_rect(buf, x - (weight // 2), y0, weight, y1 - y0 + 1, colour)
-
-
-# ---------------------------------------------------------------------------
-# Bitmap glyph typesetting
-# ---------------------------------------------------------------------------
-
-def load_glyphs():
-    """Import the shipped glyph table (font_data.py lives next to main.py)."""
-    try:
-        from font_data import GLYPHS
-        return GLYPHS
-    except Exception:
-        return {}
-
-
-def text_width(glyphs, text, scale):
-    if not glyphs:
-        return len(text) * 6 * scale
-    return (len(text) * 6 - 1) * scale
-
-
-def draw_text(buf, glyphs, text, x, y, colour, scale=4):
-    """Draw 5x7 bitmap text with its top-left at (x, y)."""
-    if not glyphs:
-        return
+def draw_text(canvas, text, x, y, r, g, b, scale=4):
     cx = x
-    for ch in text:
-        rows = glyphs.get(ch)
-        if rows is None:
-            rows = glyphs.get(" ")
-        if rows is None:
-            cx += 6 * scale
-            continue
-        for ry, bits in enumerate(rows):
-            for bx in range(5):
-                if bits & (1 << (4 - bx)):
-                    fill_rect(buf, cx + bx * scale, y + ry * scale, scale, scale, colour)
+    for ch in text.upper():
+        glyph = GLYPHS.get(ch, GLYPHS[" "])
+        for row, bits in enumerate(glyph):
+            for col in range(5):
+                if bits & (1 << (4 - col)):
+                    for sy in range(scale):
+                        for sx in range(scale):
+                            put_pixel(canvas, cx + col * scale + sx,
+                                      y + row * scale + sy, r, g, b)
         cx += 6 * scale
+    return cx
 
 
 # ---------------------------------------------------------------------------
-# Music notation
+# Music helpers
 # ---------------------------------------------------------------------------
 
-# Diatonic staff positions, bottom line (E4) to top line (F5).
-STAFF_POSITIONS = [
-    ("F5", 5), ("E5", 4), ("D5", 3), ("C5", 2), ("B4", 1),
-    ("A4", 0), ("G4", -1), ("F4", -2), ("E4", -3),
-]
+# Pitch to vertical position on the staff.  Higher pitch sits higher on the
+# image (smaller y).  C4 sits on the first ledger line below the treble staff.
 
 NOTE_OFFSETS = {
     "C": 0, "D": 1, "E": 2, "F": 3, "G": 4, "A": 5, "B": 6,
 }
 
 
-def pitch_to_position(note):
-    """Map a note like 'C4' to a signed staff position (E4 == -3)."""
-    letter = note[0].upper()
-    octave = int(note[len(note) - 1])
-    step = NOTE_OFFSETS[letter] + (octave + 1) * 7
-    return step - 29
+def pitch_to_y(note):
+    letter = note[0]
+    octave = int(note[1:])
+    # MIDI-ish: C4 = 60.  Staff top line (F5) is y=300 in our layout.
+    midi = (octave + 1) * 12 + NOTE_OFFSETS[letter]
+    # F5 = 77 -> y 300; each semitone is 8 px downward.
+    return 300 + (77 - midi) * 8
 
 
-def draw_staff(buf, left, right, top, line_gap):
-    """Draw five staff lines plus a thin barline at each end."""
+def draw_staff(canvas, top, bottom, left, right):
+    """Five horizontal staff lines, evenly spaced."""
+    spacing = (bottom - top) // 4
     for i in range(5):
-        y = top + i * line_gap
-        hline(buf, left, right, y, RULE, 2)
-    vline(buf, left, top - 18, top + 4 * line_gap, INK, 3)
-    vline(buf, right, top - 18, top + 4 * line_gap, INK, 3)
+        y = top + i * spacing
+        draw_hline(canvas, left, right, y, 40, 40, 40, thickness=2)
 
 
-def draw_note(buf, cx, top, line_gap, position, index):
-    """Draw one note head centred on its pitch line with a uniform stem."""
-    y = top + (4 - position) * (line_gap // 2)
-    rx, ry = 17, 12
-    fill_ellipse(buf, cx, y, rx, ry, INK)
-    # A subtle white core keeps the head crisp against the staff.
-    fill_ellipse(buf, cx, y, rx - 6, ry - 5, PAPER)
-    fill_ellipse(buf, cx, y, rx - 9, ry - 8, INK)
-    stem_x = cx + rx - 2
-    stem_up = position < 1
-    stem_y0 = y - 46 if stem_up else y
-    stem_y1 = y if stem_up else y + 46
-    vline(buf, stem_x, stem_y0, stem_y1, INK, 3)
-    if index == 0:
-        # A tidy brace marks the start of the melody.
-        hline(buf, cx - 34, cx - 22, y - 30, ACCENT, 3)
-        hline(buf, cx - 34, cx - 22, y + 30, ACCENT, 3)
+def draw_note(canvas, x, y):
+    """A filled note head centred on (x, y) with a stem going up-right."""
+    draw_circle(canvas, x, y, 14, 25, 25, 25, fill=True)
+    draw_vline(canvas, x + 12, y - 46, y, 25, 25, 25, thickness=3)
 
 
-# ---------------------------------------------------------------------------
-# Composition
-# ---------------------------------------------------------------------------
-
-def render(melody, melody_no):
-    buf = blank_canvas()
-    glyphs = load_glyphs()
-
-    # Generous margins so nothing is cropped.
-    margin = 72
-    left = margin + 40
-    right = WIDTH - margin - 40
-    top = 300
-    line_gap = 44
-
-    draw_staff(buf, left, right, top, line_gap)
-
-    notes = melody.split()
-    if not notes:
-        notes = ["C4", "E4", "G4", "A4", "C5", "B4", "G4", "E4"]
-    notes = (notes + [""] * 8)[:8]
-
-    span = right - left - 80
-    step = span / 8.0
-    for i, note in enumerate(notes):
-        if not note:
-            continue
-        cx = int(left + 40 + step * (i + 0.5))
-        draw_note(buf, cx, top, line_gap, pitch_to_position(note), i)
-
-    # Titles.
-    title = "Your Melody"
-    tw = text_width(glyphs, title, 6)
-    draw_text(buf, glyphs, title, (WIDTH - tw) // 2, 150, INK, 6)
-
-    caption = "Melody No. %s" % melody_no
-    cw = text_width(glyphs, caption, 4)
-    draw_text(buf, glyphs, caption, (WIDTH - cw) // 2, 210, ACCENT, 4)
-
-    # A thin frame keeps the composition tidy and secondary to the notes.
-    fill_rect(buf, 40, 40, WIDTH - 80, HEIGHT - 80, PAPER)
-    hline(buf, 56, WIDTH - 56, 56, SOFT, 2)
-    hline(buf, 56, WIDTH - 56, HEIGHT - 56, SOFT, 2)
-    vline(buf, 56, 56, HEIGHT - 56, SOFT, 2)
-    vline(buf, WIDTH - 56, 56, HEIGHT - 56, SOFT, 2)
-
-    footer = "SYMPHONY Prelude"
-    fw = text_width(glyphs, footer, 3)
-    draw_text(buf, glyphs, footer, (WIDTH - fw) // 2, HEIGHT - 110, RULE, 3)
-
-    return buf
+def draw_ledger(canvas, x, y, left, right):
+    """A short ledger line through a note that sits outside the staff."""
+    draw_hline(canvas, left, right, y, 40, 40, 40, thickness=2)
 
 
 # ---------------------------------------------------------------------------
 # PNG encoding (stdlib only)
 # ---------------------------------------------------------------------------
 
-def write_png(path, buf):
+def write_png(path, canvas):
     def chunk(tag, data):
         return (struct.pack(">I", len(data)) + tag + data +
                 struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF))
 
+    header = b"\x89PNG\r\n\x1a\n"
+    ihdr = struct.pack(">IIBBBBB", WIDTH, HEIGHT, 8, 2, 0, 0, 0)
     raw = bytearray()
     stride = WIDTH * 3
     for y in range(HEIGHT):
         raw.append(0)
-        raw += buf[y * stride:(y + 1) * stride]
+        raw.extend(canvas[y * stride:(y + 1) * stride])
+    idat = zlib.compress(bytes(raw), 9)
+    with open(path, "wb") as fh:
+        fh.write(header)
+        fh.write(chunk(b"IHDR", ihdr))
+        fh.write(chunk(b"IDAT", idat))
+        fh.write(chunk(b"IEND", b""))
 
-    ihdr = struct.pack(">IIBBBBB", WIDTH, HEIGHT, 8, 2, 0, 0, 0)
-    png = (b"\x89PNG\r\n\x1a\n" +
-           chunk(b"IHDR", ihdr) +
-           chunk(b"IDAT", zlib.compress(bytes(raw), 6)) +
-           chunk(b"IEND", b""))
+
+# ---------------------------------------------------------------------------
+# Main render
+# ---------------------------------------------------------------------------
+
+def render(melody, melody_no):
+    canvas = new_canvas()
+
+    # Background: warm off-white.
+    fill_rect(canvas, 0, 0, WIDTH - 1, HEIGHT - 1, 250, 248, 240)
+
+    # Frame border.
+    draw_rect(canvas, 40, 40, WIDTH - 41, HEIGHT - 41, 60, 50, 40, thickness=4)
+
+    # Title.
+    draw_text(canvas, "YOUR MELODY", 120, 90, 30, 30, 30, scale=6)
+
+    # Staff geometry.
+    staff_top = 300
+    staff_bottom = staff_top + 4 * 22
+    staff_left = 130
+    staff_right = WIDTH - 130
+
+    draw_staff(canvas, staff_top, staff_bottom, staff_left, staff_right)
+
+    notes = melody.split()
+    if len(notes) > 8:
+        notes = notes[:8]
+    if len(notes) < 8:
+        notes = (notes + ["C4"] * 8)[:8]
+
+    slot = (staff_right - staff_left) // 8
+    for i, note in enumerate(notes):
+        x = staff_left + slot * i + slot // 2
+        y = pitch_to_y(note)
+        # Ledger lines for notes below the staff.
+        if y > staff_bottom + 6:
+            for ly in range(staff_bottom + 22, y + 1, 22):
+                draw_ledger(canvas, x - 22, ly, x - 26, x + 26)
+        draw_note(canvas, x, y)
+
+    # Melody No caption.
+    caption = "MELODY NO. " + str(melody_no)
+    draw_text(canvas, caption, 120, HEIGHT - 160, 30, 30, 30, scale=6)
+
+    return canvas
+
+
+def draw_rect(canvas, x0, y0, x1, y1, r, g, b, thickness=4):
+    draw_hline(canvas, x0, x1, y0, r, g, b, thickness)
+    draw_hline(canvas, x0, x1, y1, r, g, b, thickness)
+    draw_vline(canvas, x0, y0, y1, r, g, b, thickness)
+    draw_vline(canvas, x1, y0, y1, r, g, b, thickness)
+
+
+def main():
+    melody = os.environ.get("MELODY", "C4 E4 G4 A4 C5 B4 G4 E4")
+    melody_no = os.environ.get("MELODY_NO", "142")
+
+    canvas = render(melody, melody_no)
 
     out_dir = "/output"
     try:
         os.makedirs(out_dir, exist_ok=True)
     except OSError:
         pass
-    tmp = os.path.join(out_dir, "entry.png.tmp")
-    with open(tmp, "wb") as fh:
-        fh.write(png)
-    os.replace(tmp, path)
-
-
-# ---------------------------------------------------------------------------
-# Entry point
-# ---------------------------------------------------------------------------
-
-def main():
-    melody = os.environ.get("MELODY", "C4 E4 G4 A4 C5 B4 G4 E4")
-    melody_no = os.environ.get("MELODY_NO", "142")
-    buf = render(melody, melody_no)
-    write_png("/output/entry.png", buf)
+    write_png(os.path.join(out_dir, "entry.png"), canvas)
     return 0
 
 

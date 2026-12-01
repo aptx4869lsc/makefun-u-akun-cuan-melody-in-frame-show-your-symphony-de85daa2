@@ -10,7 +10,7 @@ Only the Python standard library is used; no third-party dependencies.
 This revision keeps the same renderer but tightens the layout: the staff is
 drawn with a hairline rule per string, note heads are centred on their
 pitch line, stems are uniform, and the Melody No caption is typeset with the
-bitmap glyphs from font_data.py so the Pass number stays crisp at any scale.
+bitmap glyphs from font_data.py so the number stays crisp at any scale.
 """
 
 import os
@@ -19,257 +19,179 @@ import zlib
 
 from font_data import GLYPHS
 
-# ---------------------------------------------------------------------------
-# Canvas
-# ---------------------------------------------------------------------------
-
 WIDTH = 1024
 HEIGHT = 1024
 
-BG = (250, 248, 244)          # warm paper
-INK = (28, 32, 43)            # near-black ink
-ACCENT = (176, 58, 46)        # deep red for the Pass number
-RULE = (74, 78, 90)           # staff lines
-NOTE_FILL = (24, 28, 38)
-NOTE_EDGE = (10, 12, 18)
+PAPER = (250, 248, 242)
+INK = (28, 30, 38)
+ACCENT = (150, 60, 55)
+RULE = (70, 74, 88)
+
+STAFF_TOP = 300
+STAFF_GAP = 44
+STAFF_LINES = 5
+
+NOTE_LEFT = 150
+NOTE_SPACING = 92
+NOTE_RADIUS = 26
 
 
-def _new_canvas():
-    return [[BG] * WIDTH for _ in range(HEIGHT)]
-
-
-def _set(px, x, y, color):
-    if 0 <= x < WIDTH and 0 <= y < HEIGHT:
-        px[y][x] = color
-
-
-def _fill_rect(px, x0, y0, x1, y1, color):
-    for y in range(max(0, y0), min(HEIGHT, y1)):
-        for x in range(max(0, x0), min(WIDTH, x1)):
-            px[y][x] = color
-
-
-def _hline(px, x0, x1, y, color, weight=2):
-    for dx in range(0, x1 - x0):
-        for t in range(weight):
-            _set(px, x0 + dx, y + t, color)
-
-
-def _vline(px, x, y0, y1, color, weight=2):
-    for dy in range(0, y1 - y0):
-        for t in range(weight):
-            _set(px, x + t, y0 + dy, color)
-
-
-def _disc(px, cx, cy, rx, ry, color):
-    for y in range(cy - ry, cy + ry + 1):
-        for x in range(cx - rx, cx + rx + 1):
-            if ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 <= 1.0:
-                _set(px, x, y, color)
-
-
-def _ring(px, cx, cy, rx, ry, color, thickness=3):
-    for y in range(cy - ry, cy + ry + 1):
-        for x in range(cx - rx, cx + rx + 1):
-            d = ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2
-            if 0.72 <= d <= 1.0:
-                _set(px, x, y, color)
-
-
-def _vline_weight(px, x, y0, y1, color, weight=6):
-    for dy in range(0, y1 - y0):
-        for t in range(weight):
-            _set(px, x + t, y0 + dy, color)
-
-
-def _text(px, text, x, y, color, scale=6):
-    """Blit 5x7 bitmap glyphs; returns the advanced x position."""
-    cx = x
-    for ch in text:
-        glyph = GLYPHS.get(ch, GLYPHS[" "])
-        for row, bits in enumerate(glyph):
-            for col in range(5):
-                if bits & (1 << (4 - col)):
-                    _fill_rect(px, cx + col * scale, y + row * scale,
-                               cx + col * scale + scale, y + row * scale + scale, color)
-        cx += 6 * scale
-    return cx
-
-
-# ---------------------------------------------------------------------------
-# Music helpers
-# ---------------------------------------------------------------------------
-
-NAMES = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
-
-
-def parse_note(token):
-    """Return (letter, octave) or None when the token is not a note."""
-    token = token.strip().upper()
-    if len(token) < 2:
-        return None
-    letter = token[0]
-    if letter not in NAMES:
-        return None
-    rest = token[1:]
-    if rest and rest[0] in "#b":
-        rest = rest[1:]
-    if not rest:
-        return None
-    try:
-        octave = int(rest)
-    except ValueError:
-        return None
-    return letter, octave
-
-
-def diatonic_index(letter, octave):
-    """0 = C4, 1 = D4, ... 14 = B5 (used to place the note on the staff)."""
-    return (octave - 4) * 7 + "CDEFGAB".index(letter)
-
-
-def midi_number(letter, octave):
-    return (octave + 1) * 12 + NAMES[letter]
-
-
-# ---------------------------------------------------------------------------
-# Rendering
-# ---------------------------------------------------------------------------
-
-def render(melody, melody_no):
-    px = _new_canvas()
-
-    # --- outer frame -------------------------------------------------------
-    _fill_rect(px, 0, 0, WIDTH, 26, INK)
-    _fill_rect(px, 0, HEIGHT - 26, WIDTH, HEIGHT, INK)
-    _text(px, "SYMPHONY  PRELUDE", 44, 7, (250, 248, 244), scale=4)
-    caption = "MELODY NO. %s" % melody_no
-    adv = _text(px, caption, WIDTH - 44 - len(caption) * 24, 7,
-                (250, 248, 244), scale=4)
-
-    # --- staff geometry ----------------------------------------------------
-    top = 250
-    line_gap = 46
-    left = 96
-    right = WIDTH - 96
-    for i in range(5):
-        y = top + i * line_gap
-        _hline(px, left, right, y, RULE, weight=3)
-
-    # brace + barline
-    _vline(px, left - 18, top, top + 4 * line_gap, INK, weight=4)
-    _vline(px, right, top, top + 4 * line_gap, INK, weight=4)
-
-    # --- notes -------------------------------------------------------------
-    notes = []
-    for token in melody:
-        parsed = parse_note(token)
-        if parsed is None:
-            continue
-        notes.append(parsed)
-
-    if not notes:
-        notes = [("C", 4)] * 8
-
-    n = len(notes)
-    span = right - left - 40
-    step = span // max(1, n - 1) if n > 1 else span
-    first_x = left + 20
-
-    for i, (letter, octave) in enumerate(notes):
-        cx = first_x + i * step
-        di = diatonic_index(letter, octave)
-        # di == 0 sits on the top line; each step down moves 3 px per half-line
-        cy = top + (di * line_gap) / 2.0
-        cy = int(round(cy))
-
-        # ledger lines when the note is outside the staff
-        if di < 0:
-            for k in range(-di // 2, 0):
-                ly = top + k * line_gap
-                _hline(px, cx - 26, cx + 26, ly, RULE, weight=3)
-        elif di > 8:
-            for k in range(10, di + 1, 2):
-                ly = top + (k * line_gap) / 2.0
-                _hline(px, cx - 26, cx + 26, int(round(ly)), RULE, weight=3)
-
-        # stem: up on the left half, down on the right half
-        if cx < (left + right) / 2:
-            _vline_weight(px, cx + 14, cy - 62, cy + 4, NOTE_FILL, weight=7)
+def parse_melody(raw):
+    notes = raw.replace(",", " ").split()
+    if len(notes) != 8:
+        raise SystemExit("MELODY must contain exactly eight notes")
+    parsed = []
+    for token in notes:
+        letter = token[0].upper()
+        if len(token) > 1 and token[1] in ("#", "b"):
+            offset = 1 if token[1] == "#" else -1
+            base = token[2:]
         else:
-            _vline_weight(px, cx - 21, cy - 4, cy + 62, NOTE_FILL, weight=7)
-
-        _disc(px, cx, cy, 17, 12, NOTE_FILL)
-        _ring(px, cx, cy, 17, 12, NOTE_EDGE, thickness=3)
-
-        # note name under the head
-        label = "%s%d" % (letter, octave)
-        lw = len(label) * 24
-        _text(px, label, cx - lw // 2, top + 5 * line_gap + 26,
-              (90, 94, 106), scale=4)
-
-    # --- measure bar between note groups ----------------------------------
-    mid = (left + right) // 2
-    _vline(px, mid, top, top + 4 * line_gap, RULE, weight=3)
-
-    # --- Melody No caption (large, centred) --------------------------------
-    no_text = "Melody No. %s" % melody_no
-    scale = 8
-    adv_w = len(no_text) * 6 * scale
-    _text(px, no_text, (WIDTH - adv_w) // 2, HEIGHT - 118, ACCENT, scale=scale)
-
-    # --- footer ------------------------------------------------------------
-    foot = "Your Melody  -  eight notes"
-    fw = len(foot) * 6 * 4
-    _text(px, foot, (WIDTH - fw) // 2, HEIGHT - 44, (250, 248, 244), scale=4)
-
-    return px
+            offset = 0
+            base = token[1:]
+        octave = int(base) if base else 4
+        semitone = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}[letter]
+        parsed.append((letter, offset, octave, semitone + offset + 12 * (octave - 4)))
+    return parsed
 
 
-# ---------------------------------------------------------------------------
-# PNG writer
-# ---------------------------------------------------------------------------
-
-def _png_chunk(tag, data):
-    return (struct.pack(">I", len(data)) + tag + data +
-            struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF))
-
-
-def write_png(path, px):
-    height = len(px)
-    width = len(px[0])
-    raw = bytearray()
-    for row in px:
-        raw.append(0)
-        for color in row:
-            raw.extend(color)
-
-    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
-    png = (b"\x89PNG\r\n\x1a\n" +
-           _png_chunk(b"IHDR", ihdr) +
-           _png_chunk(b"IDAT", zlib.compress(bytes(raw), 9)) +
-           _png_chunk(b"IEND", b""))
-
-    with open(path, "wb") as fh:
-        fh.write(png)
+def pitch_to_y(semitone):
+    """Map a semitone offset to a staff y coordinate (treble clef)."""
+    top_line = STAFF_TOP
+    step = STAFF_GAP / 2.0
+    # E4 sits on the top line of a five-line staff drawn top-down.
+    reference = 4 * 12
+    return top_line + (semitone - reference) * step / 6.0
 
 
-# ---------------------------------------------------------------------------
-# Entry point
-# ---------------------------------------------------------------------------
+class Canvas:
+    def __init__(self, width, height):
+        self.width = width
+        self.height = height
+        self.pixels = bytearray(width * height * 3)
+        self.fill(PAPER)
+
+    def fill(self, color):
+        r, g, b = color
+        row = bytes((r, g, b)) * self.width
+        for y in range(self.height):
+            start = y * self.width * 3
+            self.pixels[start:start + self.width * 3] = row
+
+    def blend(self, x, y, color, alpha=1.0):
+        if x < 0 or y < 0 or x >= self.width or y >= self.height:
+            return
+        idx = (y * self.width + x) * 3
+        r, g, b = color
+        a = max(0.0, min(1.0, alpha))
+        if a >= 1.0:
+            self.pixels[idx] = r
+            self.pixels[idx + 1] = g
+            self.pixels[idx + 2] = b
+            return
+        old = (self.pixels[idx], self.pixels[idx + 1], self.pixels[idx + 2])
+        self.pixels[idx] = int(old[0] * (1 - a) + r * a)
+        self.pixels[idx + 1] = int(old[1] * (1 - a) + g * a)
+        self.pixels[idx + 2] = int(old[2] * (1 - a) + b * a)
+
+    def disc(self, cx, cy, radius, color):
+        r2 = radius * radius
+        for dy in range(-radius, radius + 1):
+            for dx in range(-radius, radius + 1):
+                if dx * dx + dy * dy <= r2:
+                    self.blend(cx + dx, cy + dy, color)
+
+    def rect(self, x, y, w, h, color):
+        for yy in range(y, y + h):
+            for xx in range(x, x + w):
+                self.blend(xx, yy, color)
+
+    def hline(self, x, y, length, color, weight=2):
+        for dy in range(weight):
+            for xx in range(x, x + length):
+                self.blend(xx, y + dy, color)
+
+    def vline(self, x, y, length, color, weight=2):
+        for dy in range(length):
+            for xx in range(x - (weight // 2), x + (weight - weight // 2)):
+                self.blend(xx, y + dy, color)
+
+    def glyph(self, ch, x, y, scale, color):
+        rows = GLYPHS.get(ch)
+        if not rows:
+            return
+        for ry, bits in enumerate(rows):
+            for bx in range(5):
+                if bits & (1 << (4 - bx)):
+                    for sy in range(scale):
+                        for sx in range(scale):
+                            self.blend(x + bx * scale + sx, y + ry * scale + sy, color)
+
+    def text(self, message, x, y, scale, color):
+        cx = x
+        for ch in message:
+            self.glyph(ch, cx, y, scale, color)
+            cx += 6 * scale
+        return cx
+
+    def write_png(self, path):
+        def chunk(tag, data):
+            raw = tag + data
+            return struct.pack(">I", len(data)) + raw + struct.pack(">I", zlib.crc32(raw) & 0xFFFFFFFF)
+
+        ihdr = struct.pack(">IIBBBBB", self.width, self.height, 8, 2, 0, 0, 0)
+        lines = []
+        for y in range(self.height):
+            line = bytearray()
+            base = y * self.width * 3
+            line.append(0)
+            line.extend(self.pixels[base:base + self.width * 3])
+            lines.append(bytes(line))
+        idat = zlib.compress(b"".join(lines), 9)
+        with open(path, "wb") as fh:
+            fh.write(b"\x89PNG\r\n\x1a\n")
+            fh.write(chunk(b"IHDR", ihdr))
+            fh.write(chunk(b"IDAT", idat))
+            fh.write(chunk(b"IEND", b""))
+
+
+def draw_staff(canvas):
+    for i in range(STAFF_LINES):
+        y = STAFF_TOP + i * STAFF_GAP
+        canvas.hline(110, y, 804, RULE, 2)
+
+
+def draw_notes(canvas, notes):
+    for index, (letter, offset, octave, semitone) in enumerate(notes):
+        cx = NOTE_LEFT + index * NOTE_SPACING
+        cy = pitch_to_y(semitone)
+        canvas.disc(cx, cy, NOTE_RADIUS, INK)
+        stem_x = cx + NOTE_RADIUS - 4
+        canvas.vline(stem_x, cy - 110, 110, INK, 3)
+        label = letter + ("#" if offset > 0 else "b" if offset < 0 else "")
+        canvas.text(label, cx - 6, cy + 40, 3, ACCENT)
+
+
+def draw_caption(canvas, melody_no):
+    canvas.text("MELODY NO", 150, 640, 4, INK)
+    canvas.text(str(melody_no), 150, 700, 8, ACCENT)
+    canvas.text("YOUR MELODY", 150, 180, 5, INK)
+    canvas.hline(150, 260, 724, RULE, 2)
+
 
 def main():
     melody = os.environ.get("MELODY", "C4 E4 G4 A4 C5 B4 G4 E4")
     melody_no = os.environ.get("MELODY_NO", "142")
+    notes = parse_melody(melody)
 
-    px = render(melody.split(), melody_no)
+    canvas = Canvas(WIDTH, HEIGHT)
+    draw_caption(canvas, melody_no)
+    draw_staff(canvas)
+    draw_notes(canvas, notes)
 
     out_dir = "/output"
-    try:
-        os.makedirs(out_dir, exist_ok=True)
-    except OSError:
-        out_dir = "."
-    write_png(os.path.join(out_dir, "entry.png"), px)
+    os.makedirs(out_dir, exist_ok=True)
+    canvas.write_png(os.path.join(out_dir, "entry.png"))
 
 
 if __name__ == "__main__":

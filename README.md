@@ -14,16 +14,10 @@ MELODY="C4 E4 G4 A4 C5 B4 G4 E4" MELODY_NO=142 python3 main.py
 
 ## Layout
 
-- 1024x1024 PNG, standard library only.
-- Five hairline staff rules, note heads centred on their pitch line.
-- The Melody No caption is typeset with the 5x7 bitmap font in `font_data.py`.
+- A thin double border frames the capture; the melody is the clear focus.
+- Five staff lines are drawn as hairline rules; note heads sit centred on
+  their pitch line with uniform stems.
+- The Melody No is typeset large in accent colour so the Pass number reads
+  at a glance; the note names appear only as a small secondary annotation.
 
-## Checks
-
-```bash
-sh setup.sh
-sh run.sh
-```
-
-`setup.sh` initialises the repository and commits the entry so `makefun check`
-sees a commit HEAD; `run.sh` renders the image.
+Only the Python standard library is used; no third-party dependencies.
